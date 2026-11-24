@@ -4,6 +4,10 @@
 //! - `sglang.api.v1`: prost structs, tonic services, schema-driven serde in
 //!   `rust/sglang-api-types/src/generated/`, plus
 //!   `python/sglang/api/v1/api_types.py`.
+//! - `sglang.runtime.v1` (deprecated): prost structs and tonic services only, in
+//!   `rust/sglang-runtime-v1-types/src/generated/`.
+//! - `sglang.render.v1`: the render sidecar's service, prost structs and tonic
+//!   only, in `rust/sglang-render/src/generated/`, over `sglang_api_types`.
 //!
 //! Pass 1 (prost-build + tonic-prost-build) emits the prost structs and tonic
 //! service code, plus a `FileDescriptorSet`. For targets with a JSON contract
@@ -42,6 +46,8 @@ struct Target {
     python_out: Option<&'static str>,
     /// prost `boxed` paths (message fields stored as `Box<T>`).
     boxed: &'static [&'static str],
+    /// Imported packages bound to an existing crate's types instead of generated.
+    extern_paths: &'static [(&'static str, &'static str)],
     /// Emit every service method with an UNIMPLEMENTED default body, so a
     /// server may implement a subset. Off for a contract every server
     /// implements in full.
@@ -57,6 +63,36 @@ const TARGETS: &[Target] = &[Target {
     boxed: &[".sglang.api.v1.FinishReason.kind.abort"],
     default_stubs: false,
 }];
+const TARGETS: &[Target] = &[
+    Target {
+        root: "sglang/api/v1/service.proto",
+        package: "sglang.api.v1",
+        rust_out: "rust/sglang-api-types/src/generated",
+        python_out: Some("python/sglang/api/v1/api_types.py"),
+        // Boxed abort payload won't set the size of every ChunkEvent.
+        boxed: &[".sglang.api.v1.FinishReason.kind.abort"],
+        extern_paths: &[],
+        default_stubs: false,
+    },
+    Target {
+        root: "sglang/runtime/v1/sglang.proto",
+        package: "sglang.runtime.v1",
+        rust_out: "rust/sglang-runtime-v1-types/src/generated",
+        python_out: None,
+        boxed: &[],
+        extern_paths: &[],
+        default_stubs: true,
+    },
+    Target {
+        root: "sglang/render/v1/render.proto",
+        package: "sglang.render.v1",
+        rust_out: "rust/sglang-render/src/generated",
+        python_out: None,
+        boxed: &[],
+        extern_paths: &[(".sglang.api.v1", "::sglang_api_types::api::v1")],
+        default_stubs: false,
+    },
+];
 
 fn main() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -104,6 +140,9 @@ fn generate(target: &Target, repo_root: &Path, proto_root: &Path, scratch_dir: &
     for path in target.boxed {
         config.boxed(path);
     }
+    for (proto_path, rust_path) in target.extern_paths {
+        config.extern_path(*proto_path, *rust_path);
+    }
     config
         .compile_protos(&[proto_root.join(target.root)], &[proto_root])
         .unwrap_or_else(|e| panic!("pass 1 ({package}): {e}"));
@@ -111,6 +150,10 @@ fn generate(target: &Target, repo_root: &Path, proto_root: &Path, scratch_dir: &
     // prost writes structs + services into one file; split the tonic modules
     // out so the include! layout stays stable.
     split_tonic(&out_dir, package);
+
+    // The options package itself needs no Rust types (it exists for the
+    // generator); drop pass-1 output for it if prost emitted one.
+    let _ = std::fs::remove_file(out_dir.join("sglang.json.v1.rs"));
 
     if let Some(python_out) = target.python_out {
         let bytes = std::fs::read(&descriptor_path).expect("descriptor set");
@@ -125,10 +168,6 @@ fn generate(target: &Target, repo_root: &Path, proto_root: &Path, scratch_dir: &
         std::fs::create_dir_all(py_out.parent().expect("py out dir")).expect("create py dir");
         std::fs::write(&py_out, emit_py::emit_python(&bytes, package)).expect("write python types");
         println!("generated {}", py_out.display());
-
-        // The options package itself needs no Rust types (it exists for the
-        // generator); drop pass-1 output for it if prost emitted one.
-        let _ = std::fs::remove_file(out_dir.join("sglang.json.v1.rs"));
     }
 
     rustfmt(&out_dir);

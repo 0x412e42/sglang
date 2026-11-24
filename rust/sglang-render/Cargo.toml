@@ -1,0 +1,39 @@
+[package]
+name = "sglang-render"
+description = "Engine-free render sidecar: serves sglang-processor's OpenAI lowering over gRPC on a Unix socket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# No [package.metadata.sglang]: not a Python extension; wheel builds skip it.
+
+[lib]
+name = "sglang_render"
+
+[[bin]]
+name = "sglang-render"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+futures = { workspace = true }
+prost = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sglang-api-types = { path = "../sglang-api-types" }
+sglang-processor = { path = "../sglang-processor", default-features = false, features = ["openai", "render", "tokenizer"] }
+sha2 = "0.10"
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tonic = { workspace = true }
+tonic-health = "0.14"
+tonic-prost = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+# A tonic client over the Unix socket, in the end-to-end test.
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { workspace = true }

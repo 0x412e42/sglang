@@ -1,0 +1,74 @@
+// RAW: draft contract of a render sidecar served on a Unix domain socket next
+// The render sidecar (rust/sglang-render), served on a Unix domain socket: it
+// lowers OpenAI client requests into sglang.api.v1 GenerateRequests and turns
+// the engine's output back into client events. It never calls the engine;
+// the caller sends the GenerateRequest to a worker itself.
+
+syntax = "proto3";
+
+package sglang.render.v1;
+
+import "sglang/api/v1/generate.proto";
+
+service SglangRender {
+  // Render and tokenize one client request. Its responder is kept under the
+  // returned handle until Respond claims it or the handle expires.
+  rpc Lower(LowerRequest) returns (LowerResponse);
+
+  // The client events for one lowered request. The first message claims a
+  // handle; each later one carries one item of the engine's Generate stream,
+  // and the caller half-closes once that stream ends.
+  rpc Respond(stream RespondRequest) returns (stream RespondResponse);
+}
+
+enum ApiType {
+  API_TYPE_UNSPECIFIED = 0;
+  API_TYPE_CHAT_COMPLETIONS = 1;
+  API_TYPE_COMPLETIONS = 2;
+  // TODO: Anthropic `/v1/messages` and OpenAI `/v1/responses`.
+}
+
+message LowerRequest {
+  ApiType api_type = 1;
+  bytes body = 2;
+  // The client's HTTP headers, names lowercased. The sidecar reads the
+  // routing key, its configured custom-labels header and the
+  // `x-sglext-return-*` switches, so callers need not know which.
+  map<string, string> headers = 3;
+}
+
+message LowerResponse {
+  sglang.api.v1.GenerateRequest request = 1;
+  bytes parse_context = 2;
+  // Identifies the tokenizer, chat template and settings the request was
+  // rendered with, to compare with the worker's.
+  string fingerprint = 3;
+}
+
+message RespondRequest {
+  oneof message {
+    Start start = 1;
+    sglang.api.v1.GenerateStreamItem item = 2;
+  }
+}
+
+message Start {
+  bytes parse_context = 1;
+}
+
+message RespondResponse {
+  oneof message {
+    // One client stream event, an SSE `data: ...\n\n` chunk.
+    string event = 1;
+    // A whole HTTP response: the result of a non-streaming request, or an
+    // error that replaces a stream before any event. Always the last message.
+    Reply reply = 2;
+  }
+}
+
+message Reply {
+  // HTTP status.
+  uint32 status = 1;
+  // JSON body.
+  string body = 2;
+}

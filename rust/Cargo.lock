@@ -4139,6 +4139,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "sglang-render"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "futures",
+ "hyper-util",
+ "prost",
+ "serde",
+ "serde_json",
+ "sglang-api-types",
+ "sglang-processor",
+ "sha2",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-health",
+ "tonic-prost",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "sglang-runtime-v1-types"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "prost-types",
+ "tonic",
+ "tonic-prost",
+]
+
+[[package]]
 name = "sglang-server"
 version = "0.1.0"
 dependencies = [
@@ -4703,6 +4737,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4758,6 +4793,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tonic-health"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcfab99db777fba2802f0dfa861d1628d1ae916fb199d29819941f139ae85082"
+dependencies = [
+ "prost",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
 ]
 
 [[package]]
