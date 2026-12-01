@@ -7,7 +7,6 @@ members = [
     "sglang-mm",
     "sglang-processor",
     "sglang-render",
-    "sglang-runtime-v1-types",
     "sglang-server"
 ]
 exclude = ["sglang-radix-tree"]

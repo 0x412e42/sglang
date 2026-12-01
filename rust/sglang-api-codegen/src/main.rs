@@ -4,8 +4,6 @@
 //! - `sglang.api.v1`: prost structs, tonic services, schema-driven serde in
 //!   `rust/sglang-api-types/src/generated/`, plus
 //!   `python/sglang/api/v1/api_types.py`.
-//! - `sglang.runtime.v1` (deprecated): prost structs and tonic services only, in
-//!   `rust/sglang-runtime-v1-types/src/generated/`.
 //! - `sglang.render.v1`: the render sidecar's service, prost structs and tonic
 //!   only, in `rust/sglang-render/src/generated/`, over `sglang_api_types`.
 //!
@@ -54,15 +52,6 @@ struct Target {
     default_stubs: bool,
 }
 
-const TARGETS: &[Target] = &[Target {
-    root: "sglang/api/v1/service.proto",
-    package: "sglang.api.v1",
-    rust_out: "rust/sglang-api-types/src/generated",
-    python_out: Some("python/sglang/api/v1/api_types.py"),
-    // Boxed abort payload won't set the size of every ChunkEvent.
-    boxed: &[".sglang.api.v1.FinishReason.kind.abort"],
-    default_stubs: false,
-}];
 const TARGETS: &[Target] = &[
     Target {
         root: "sglang/api/v1/service.proto",
@@ -73,15 +62,6 @@ const TARGETS: &[Target] = &[
         boxed: &[".sglang.api.v1.FinishReason.kind.abort"],
         extern_paths: &[],
         default_stubs: false,
-    },
-    Target {
-        root: "sglang/runtime/v1/sglang.proto",
-        package: "sglang.runtime.v1",
-        rust_out: "rust/sglang-runtime-v1-types/src/generated",
-        python_out: None,
-        boxed: &[],
-        extern_paths: &[],
-        default_stubs: true,
     },
     Target {
         root: "sglang/render/v1/render.proto",

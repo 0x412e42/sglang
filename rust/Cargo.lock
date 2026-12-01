@@ -4163,16 +4163,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sglang-runtime-v1-types"
-version = "0.1.0"
-dependencies = [
- "prost",
- "prost-types",
- "tonic",
- "tonic-prost",
-]
-
-[[package]]
 name = "sglang-server"
 version = "0.1.0"
 dependencies = [

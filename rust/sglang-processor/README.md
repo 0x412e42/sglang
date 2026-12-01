@@ -277,6 +277,7 @@ lower_chat(body, &headers, &settings, &chat_model, render, tokenizer) -> Result<
 responder.unary(items) / responder.stream_data(item) -> OpenAI JSON or SSE events
 // item is Result<GenerateResponse, GenerateStreamError>; unary accepts a Vec of items
 responder.stream_end() // after the transport receives [DONE]
+ChatModel::config_context_length(&config_json) -> u64 // `get_context_length`, for the host's prompt-length check
 ```
 
 SGLang-only: Python's OpenAI layer (`entrypoints/openai/`) over the engine's
