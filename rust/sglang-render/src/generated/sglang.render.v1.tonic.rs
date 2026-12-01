@@ -88,8 +88,10 @@ pub mod sglang_render_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
-        /// Render and tokenize one client request. Its responder is kept under the
-        /// returned handle until Respond claims it or the handle expires.
+        /// Fails with UNIMPLEMENTED and the reason (e.g. `chat_rendering_unverified`)
+        /// when the request cannot be lowered; the caller picks the fallback.
+        /// INVALID_ARGUMENT is a request SGLang rejects (unparsable, or a prompt
+        /// longer than the context): the caller returns it to the client.
         pub async fn lower(
             &mut self,
             request: impl tonic::IntoRequest<super::LowerRequest>,
@@ -104,9 +106,9 @@ pub mod sglang_render_client {
                 .insert(GrpcMethod::new("sglang.render.v1.SglangRender", "Lower"));
             self.inner.unary(req, path, codec).await
         }
-        /// The client events for one lowered request. The first message claims a
-        /// handle; each later one carries one item of the engine's Generate stream,
-        /// and the caller half-closes once that stream ends.
+        /// The first message is `start`, then each item of the engine's Generate
+        /// stream; the caller half-closes once that stream ends. Opened before
+        /// Generate, so a rejected request is never generated.
         pub async fn respond(
             &mut self,
             request: impl tonic::IntoStreamingRequest<Message = super::RespondRequest>,
@@ -140,8 +142,10 @@ pub mod sglang_render_server {
     /// Generated trait containing gRPC methods that should be implemented for use with SglangRenderServer.
     #[async_trait]
     pub trait SglangRender: std::marker::Send + std::marker::Sync + 'static {
-        /// Render and tokenize one client request. Its responder is kept under the
-        /// returned handle until Respond claims it or the handle expires.
+        /// Fails with UNIMPLEMENTED and the reason (e.g. `chat_rendering_unverified`)
+        /// when the request cannot be lowered; the caller picks the fallback.
+        /// INVALID_ARGUMENT is a request SGLang rejects (unparsable, or a prompt
+        /// longer than the context): the caller returns it to the client.
         async fn lower(
             &self,
             request: tonic::Request<super::LowerRequest>,
@@ -151,9 +155,9 @@ pub mod sglang_render_server {
                 Item = std::result::Result<super::RespondResponse, tonic::Status>,
             > + std::marker::Send
             + 'static;
-        /// The client events for one lowered request. The first message claims a
-        /// handle; each later one carries one item of the engine's Generate stream,
-        /// and the caller half-closes once that stream ends.
+        /// The first message is `start`, then each item of the engine's Generate
+        /// stream; the caller half-closes once that stream ends. Opened before
+        /// Generate, so a rejected request is never generated.
         async fn respond(
             &self,
             request: tonic::Request<tonic::Streaming<super::RespondRequest>>,

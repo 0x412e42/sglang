@@ -2,7 +2,6 @@ use std::fs::{self, Permissions};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
-use std::time::Duration;
 
 use sglang_render::model::Model;
 use sglang_render::model::args::Args;
@@ -27,9 +26,7 @@ pub async fn run(args: Args) -> Result<(), String> {
         .await
         .map_err(|error| error.to_string())??;
     info!(fingerprint = %model.fingerprint, "model loaded");
-    let ttl = Duration::from_secs(args.handle_ttl_secs);
-    let service = RenderService::new(model, ttl, args.max_handles);
-    service.spawn_sweeper(ttl.min(Duration::from_secs(1)));
+    let service = RenderService::new(model);
 
     let (health, health_service) = health_reporter();
     let listener = bind(&args.uds)?;

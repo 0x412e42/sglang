@@ -1,10 +1,12 @@
-//! What a render depends on, so a caller can tell a sidecar and a worker that
-//! would tokenize or answer differently apart.
+//! What a render depends on, to tell a sidecar and a worker that would tokenize
+//! or answer differently apart. Only logged at startup until `LowerResponse`
+//! carries it again (#52594).
 //!
 //! `sglang-render-v1:` then the hex SHA-256 of, in order:
-//! - each of [`TOKENIZER_FILES`] (from the tokenizer path) and [`MODEL_FILES`]
-//!   (from the model path): its label and a NUL, then `1`, its length as u64
-//!   little-endian and its bytes, or `0` when the model has no such file;
+//! - the tokenizer file, then each of [`TOKENIZER_FILES`] (from the tokenizer
+//!   path) and [`MODEL_FILES`] (from the model path): its label and a NUL, then
+//!   `1`, its length as u64 little-endian and its bytes, or `0` when the model
+//!   has no such file;
 //! - `--chat-template` the same way, its file's bytes, or its name when it is
 //!   a built-in template;
 //! - the JSON of [`ModelArgs`]'s rendering settings.

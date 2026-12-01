@@ -6,24 +6,15 @@ pub struct LowerRequest {
     /// The client's JSON body, as received.
     #[prost(bytes = "vec", tag = "2")]
     pub body: ::prost::alloc::vec::Vec<u8>,
-    /// The client's HTTP headers, names lowercased. The sidecar reads the
-    /// routing key, its configured custom-labels header and the
-    /// `x-sglext-return-*` switches, so callers need not know which.
+    /// The client's HTTP headers, names lowercased; others are not matched.
     #[prost(map = "string, string", tag = "3")]
     pub headers:
         ::std::collections::HashMap<::prost::alloc::string::String, ::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct LowerResponse {
-    /// Token ids only: text prompts arrive tokenized.
     #[prost(message, optional, tag = "1")]
     pub generate: ::core::option::Option<::sglang_api_types::api::v1::GenerateRequest>,
-    #[prost(string, tag = "2")]
-    pub handle: ::prost::alloc::string::String,
-    /// Identifies the tokenizer, chat template and settings the request was
-    /// rendered with, to compare with the worker's.
-    #[prost(string, tag = "3")]
-    pub fingerprint: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RespondRequest {
@@ -34,20 +25,28 @@ pub struct RespondRequest {
 pub mod respond_request {
     #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Message {
-        /// First message only.
         #[prost(message, tag = "1")]
         Start(super::Start),
         #[prost(message, tag = "2")]
         Item(::sglang_api_types::api::v1::GenerateStreamItem),
     }
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Start {
-    #[prost(string, tag = "1")]
-    pub handle: ::prost::alloc::string::String,
+    /// The request given to Lower, unchanged: Respond lowers it again to answer.
+    #[prost(message, optional, tag = "1")]
+    pub request: ::core::option::Option<LowerRequest>,
+    /// A chat's prompt ids from Lower, so Respond does not render and tokenize
+    /// again; empty renders again. Completions do not use them.
+    #[prost(uint32, repeated, tag = "2")]
+    pub input_ids: ::prost::alloc::vec::Vec<u32>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RespondResponse {
+    /// Every choice has finished, so the caller can cancel the engine stream.
+    /// Always set on a reply.
+    #[prost(bool, tag = "3")]
+    pub done: bool,
     #[prost(oneof = "respond_response::Message", tags = "1, 2")]
     pub message: ::core::option::Option<respond_response::Message>,
 }
@@ -55,21 +54,16 @@ pub struct RespondResponse {
 pub mod respond_response {
     #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
     pub enum Message {
-        /// One client stream event, an SSE `data: ...\n\n` chunk.
         #[prost(string, tag = "1")]
         Event(::prost::alloc::string::String),
-        /// A whole HTTP response: the result of a non-streaming request, or an
-        /// error that replaces a stream before any event. Always the last message.
         #[prost(message, tag = "2")]
         Reply(super::Reply),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Reply {
-    /// HTTP status.
     #[prost(uint32, tag = "1")]
     pub status: u32,
-    /// JSON body.
     #[prost(string, tag = "2")]
     pub body: ::prost::alloc::string::String,
 }
@@ -77,9 +71,7 @@ pub struct Reply {
 #[repr(i32)]
 pub enum ApiType {
     Unspecified = 0,
-    /// OpenAI `/v1/chat/completions`.
     ChatCompletions = 1,
-    /// OpenAI `/v1/completions`.
     Completions = 2,
 }
 impl ApiType {

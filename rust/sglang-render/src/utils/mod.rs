@@ -1,4 +1,5 @@
-//! A client request lowered into the engine's `GenerateRequest`.
+//! A client request lowered into the engine's `GenerateRequest`, and the
+//! responder that turns the engine's output into the client's response.
 
 use std::collections::HashMap;
 use std::slice;
@@ -19,25 +20,48 @@ use sglang_processor::openai::{
 use sglang_processor::{ChatFormatter, TemplateArgs, TemplateError};
 use tonic::Status;
 
-use crate::handle::model::Pending;
 use crate::model::Model;
 use crate::proto::{ApiType, LowerRequest};
 
 const SGLEXT_IDS_HEADERS: [&str; 2] = ["x-sglext-return-input-ids", "x-sglext-return-output-ids"];
 
-pub(crate) fn lower(
+pub(crate) fn lower(model: &Model, request: &LowerRequest) -> Result<GenerateRequest, Status> {
+    let (mut generate, _) = lower_api(model, request, None)?;
+    reject_parallel_sampling(&generate)?;
+    tokenize_text(model, &mut generate)?;
+    check_prompt_length(model, &generate)?;
+    Ok(generate)
+}
+
+/// The responder `lower` builds for `request`, and whether it streams. A chat
+/// takes Lower's prompt ids from `input_ids` instead of rendering again.
+pub(crate) fn responder(
     model: &Model,
     request: &LowerRequest,
-) -> Result<(GenerateRequest, Pending), Status> {
+    input_ids: &[u32],
+) -> Result<(Responder, bool), Status> {
+    let prompt_ids = (!input_ids.is_empty()).then_some(input_ids);
+    let (generate, responder) = lower_api(model, request, prompt_ids)?;
+    Ok((responder, generate.stream.unwrap_or(false)))
+}
+
+fn lower_api(
+    model: &Model,
+    request: &LowerRequest,
+    prompt_ids: Option<&[u32]>,
+) -> Result<(GenerateRequest, Responder), Status> {
     let headers = openai_headers(model, &request.headers);
     let tokenizer = Some(Arc::clone(&model.tokenizer) as Arc<dyn OpenAiTokenizer>);
-    let (mut generate, responder) = match ApiType::try_from(request.api_type) {
+    match ApiType::try_from(request.api_type) {
         Ok(ApiType::ChatCompletions) => {
             let formatter = model
                 .formatter
                 .as_ref()
                 .ok_or_else(|| Status::unimplemented("the model has no chat template"))?;
-            let render = |body: &Value| render_chat(model, formatter, body);
+            let render = |body: &Value| match prompt_ids {
+                Some(ids) => Some(ids.to_vec()),
+                None => render_chat(model, formatter, body),
+            };
             let (generate, responder) = lower_chat(
                 &request.body,
                 &headers,
@@ -47,23 +71,16 @@ pub(crate) fn lower(
                 tokenizer,
             )
             .map_err(unsupported_status)?;
-            (generate, Responder::Chat(Box::new(responder)))
+            Ok((generate, Responder::Chat(Box::new(responder))))
         }
         Ok(ApiType::Completions) => {
             let (generate, responder) =
                 lower_completion(&request.body, &headers, &model.settings, tokenizer)
                     .map_err(unsupported_status)?;
-            (generate, Responder::Completion(Box::new(responder)))
+            Ok((generate, Responder::Completion(Box::new(responder))))
         }
-        Ok(ApiType::Unspecified) | Err(_) => {
-            return Err(Status::invalid_argument("api_type is not set"));
-        }
-    };
-    reject_parallel_sampling(&generate)?;
-    tokenize_text(model, &mut generate)?;
-    check_prompt_length(model, &generate)?;
-    let stream = generate.stream.unwrap_or(false);
-    Ok((generate, Pending { responder, stream }))
+        Ok(ApiType::Unspecified) | Err(_) => Err(Status::invalid_argument("api_type is not set")),
+    }
 }
 
 fn openai_headers<'a>(model: &Model, headers: &'a HashMap<String, String>) -> OpenAiHeaders<'a> {

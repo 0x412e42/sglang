@@ -15,12 +15,6 @@ pub struct Args {
     /// that cannot reach a Unix socket (the kubelet's).
     #[arg(long)]
     pub health_port: Option<u16>,
-    /// Seconds a lowered request's responder waits for its Respond stream.
-    #[arg(long, default_value_t = 60)]
-    pub handle_ttl_secs: u64,
-    /// Lowered requests waiting for their Respond stream at once.
-    #[arg(long, default_value_t = 10_000)]
-    pub max_handles: usize,
     /// Largest gRPC message accepted, as the engine's gRPC server allows.
     #[arg(long, default_value_t = 64 * 1024 * 1024)]
     pub max_message_bytes: usize,

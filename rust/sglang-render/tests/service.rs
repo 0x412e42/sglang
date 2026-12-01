@@ -19,7 +19,8 @@ use sglang_render::model::args::Args;
 use sglang_render::proto::sglang_render_client::SglangRenderClient;
 use sglang_render::proto::sglang_render_server::{SERVICE_NAME, SglangRenderServer};
 use sglang_render::proto::{
-    ApiType, LowerRequest, LowerResponse, RespondRequest, Start, respond_request, respond_response,
+    ApiType, LowerRequest, LowerResponse, RespondRequest, RespondResponse, Start, respond_request,
+    respond_response,
 };
 use sglang_render::service::RenderService;
 use tokio::net::{UnixListener, UnixStream};
@@ -76,15 +77,18 @@ fn write_json(path: &Path, value: &Value) {
     fs::write(path, value.to_string()).unwrap();
 }
 
-async fn serve(dir: &ModelDir, extra_args: &[&str]) -> SglangRenderClient<Channel> {
+fn load(dir: &ModelDir, extra_args: &[&str]) -> Model {
     let socket = dir.0.join("render.sock");
     let argv = ["sglang-render", "--uds", socket.to_str().unwrap()]
         .into_iter()
         .chain(["--model-path", dir.0.to_str().unwrap()])
         .chain(extra_args.iter().copied());
-    let args = Args::parse_from(argv);
-    let model = Model::load(&args.model).unwrap();
-    let service = RenderService::new(model, Duration::from_secs(60), 2);
+    Model::load(&Args::parse_from(argv).model).unwrap()
+}
+
+async fn serve(dir: &ModelDir) -> SglangRenderClient<Channel> {
+    let socket = dir.0.join("render.sock");
+    let service = RenderService::new(load(dir, &[]));
     let listener = UnixListener::bind(&socket).unwrap();
     tokio::spawn(
         Server::builder()
@@ -102,17 +106,32 @@ async fn serve(dir: &ModelDir, extra_args: &[&str]) -> SglangRenderClient<Channe
     SglangRenderClient::new(channel)
 }
 
+fn request(api_type: ApiType, body: Value) -> LowerRequest {
+    LowerRequest {
+        api_type: api_type.into(),
+        body: body.to_string().into_bytes(),
+        headers: Default::default(),
+    }
+}
+
 async fn lower(
     client: &mut SglangRenderClient<Channel>,
     api_type: ApiType,
     body: Value,
 ) -> Result<LowerResponse, Status> {
-    let request = LowerRequest {
-        api_type: api_type.into(),
-        body: body.to_string().into_bytes(),
-        headers: Default::default(),
-    };
+    let request = request(api_type, body);
     client.lower(request).await.map(Response::into_inner)
+}
+
+/// The `start` a caller sends after Lower: the same request and its prompt ids.
+fn start(request: LowerRequest, lowered: &LowerResponse) -> Start {
+    Start {
+        request: Some(request),
+        input_ids: prompt_ids(lowered)
+            .into_iter()
+            .map(|id| id as u32)
+            .collect(),
+    }
 }
 
 /// The engine's last frame for a one-token answer.
@@ -128,13 +147,13 @@ fn final_frame() -> GenerateStreamItem {
     }
 }
 
-/// Claim `handle`, send `items`, half-close, and collect what comes back.
+/// Send `start` and `items`, half-close, and collect what comes back.
 async fn respond(
     client: &mut SglangRenderClient<Channel>,
-    handle: String,
+    start: Start,
     items: Vec<GenerateStreamItem>,
-) -> Result<Vec<respond_response::Message>, Status> {
-    let start = respond_request::Message::Start(Start { handle });
+) -> Result<Vec<RespondResponse>, Status> {
+    let start = respond_request::Message::Start(start);
     let messages: Vec<RespondRequest> = once(start)
         .chain(items.into_iter().map(respond_request::Message::Item))
         .map(|message| RespondRequest {
@@ -152,9 +171,19 @@ async fn respond(
         .into_inner();
     let mut out = Vec::new();
     while let Some(response) = responses.message().await? {
-        out.extend(response.message);
+        out.push(response);
     }
     Ok(out)
+}
+
+fn events(responses: Vec<RespondResponse>) -> Vec<String> {
+    responses
+        .into_iter()
+        .map(|response| match response.message {
+            Some(respond_response::Message::Event(event)) => event,
+            other => panic!("expected stream events, got {other:?}"),
+        })
+        .collect()
 }
 
 fn prompt_ids(response: &LowerResponse) -> Vec<i64> {
@@ -172,25 +201,21 @@ fn prompt_ids(response: &LowerResponse) -> Vec<i64> {
 #[tokio::test]
 async fn chat_streams_client_events() {
     let dir = ModelDir::new();
-    let mut client = serve(&dir, &[]).await;
+    let mut client = serve(&dir).await;
     let body = json!({"model": "m", "messages": [{"role": "user", "content": "hi"}],
         "stream": true, "max_tokens": 1});
-    let lowered = lower(&mut client, ApiType::ChatCompletions, body)
+    let lowered = lower(&mut client, ApiType::ChatCompletions, body.clone())
         .await
         .unwrap();
     assert_eq!(prompt_ids(&lowered), [2]);
-    assert!(lowered.fingerprint.starts_with("sglang-render-v1:"));
 
-    let events = respond(&mut client, lowered.handle, vec![final_frame()])
+    let start = start(request(ApiType::ChatCompletions, body), &lowered);
+    let responses = respond(&mut client, start, vec![final_frame()])
         .await
         .unwrap();
-    let events: Vec<String> = events
-        .into_iter()
-        .map(|message| match message {
-            respond_response::Message::Event(event) => event,
-            other => panic!("expected stream events, got {other:?}"),
-        })
-        .collect();
+    // The responder is done once the stream ends, at the latest the half-close.
+    assert!(responses.last().is_some_and(|response| response.done));
+    let events = events(responses);
     assert!(
         events.iter().any(|event| event.contains("Paris")),
         "{events:?}"
@@ -199,21 +224,49 @@ async fn chat_streams_client_events() {
 }
 
 #[tokio::test]
+async fn a_chat_without_prompt_ids_renders_again() {
+    let dir = ModelDir::new();
+    let mut client = serve(&dir).await;
+    let body = json!({"model": "m", "messages": [{"role": "user", "content": "hi"}],
+        "stream": true, "max_tokens": 1});
+    let start = Start {
+        request: Some(request(ApiType::ChatCompletions, body)),
+        input_ids: Vec::new(),
+    };
+    let events = events(
+        respond(&mut client, start, vec![final_frame()])
+            .await
+            .unwrap(),
+    );
+    assert!(
+        events.iter().any(|event| event.contains("Paris")),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
 async fn completion_text_is_tokenized_and_answered_whole() {
     let dir = ModelDir::new();
-    let mut client = serve(&dir, &[]).await;
+    let mut client = serve(&dir).await;
     let body = json!({"model": "m", "prompt": "hi", "max_tokens": 1});
-    let lowered = lower(&mut client, ApiType::Completions, body)
+    let lowered = lower(&mut client, ApiType::Completions, body.clone())
         .await
         .unwrap();
     assert_eq!(prompt_ids(&lowered), [2]);
     assert!(lowered.generate.as_ref().unwrap().text.is_none());
 
-    let messages = respond(&mut client, lowered.handle, vec![final_frame()])
+    let start = start(request(ApiType::Completions, body), &lowered);
+    let responses = respond(&mut client, start, vec![final_frame()])
         .await
         .unwrap();
-    let [respond_response::Message::Reply(reply)] = messages.as_slice() else {
-        panic!("expected one reply, got {messages:?}");
+    let [
+        RespondResponse {
+            message: Some(respond_response::Message::Reply(reply)),
+            done: true,
+        },
+    ] = responses.as_slice()
+    else {
+        panic!("expected one final reply, got {responses:?}");
     };
     assert_eq!(reply.status, 200);
     let body: Value = serde_json::from_str(&reply.body).unwrap();
@@ -221,26 +274,21 @@ async fn completion_text_is_tokenized_and_answered_whole() {
 }
 
 #[tokio::test]
-async fn a_handle_is_claimed_once() {
+async fn respond_needs_the_lowered_request() {
     let dir = ModelDir::new();
-    let mut client = serve(&dir, &[]).await;
-    let body = json!({"model": "m", "prompt": "hi", "max_tokens": 1});
-    let lowered = lower(&mut client, ApiType::Completions, body)
-        .await
-        .unwrap();
-    respond(&mut client, lowered.handle.clone(), vec![final_frame()])
-        .await
-        .unwrap();
-    let again = respond(&mut client, lowered.handle, vec![])
-        .await
-        .unwrap_err();
-    assert_eq!(again.code(), Code::NotFound);
+    let mut client = serve(&dir).await;
+    let start = Start {
+        request: None,
+        input_ids: vec![2],
+    };
+    let status = respond(&mut client, start, vec![]).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
 }
 
 #[tokio::test]
 async fn errors_map_to_grpc_statuses() {
     let dir = ModelDir::new();
-    let mut client = serve(&dir, &[]).await;
+    let mut client = serve(&dir).await;
     let status = |result: Result<LowerResponse, Status>| result.unwrap_err().code();
     let not_json = LowerRequest {
         api_type: ApiType::ChatCompletions.into(),
@@ -268,36 +316,13 @@ async fn errors_map_to_grpc_statuses() {
     );
 }
 
-#[tokio::test]
-async fn a_full_store_is_resource_exhausted() {
+#[test]
+fn the_fingerprint_follows_rendering_settings() {
     let dir = ModelDir::new();
-    let mut client = serve(&dir, &[]).await;
-    let body = || json!({"model": "m", "prompt": "hi", "max_tokens": 1});
-    for _ in 0..2 {
-        lower(&mut client, ApiType::Completions, body())
-            .await
-            .unwrap();
-    }
-    let full = lower(&mut client, ApiType::Completions, body())
-        .await
-        .unwrap_err();
-    assert_eq!(full.code(), Code::ResourceExhausted);
-}
-
-#[tokio::test]
-async fn the_fingerprint_follows_rendering_settings() {
-    let dir = ModelDir::new();
-    let body = || json!({"model": "m", "prompt": "hi", "max_tokens": 1});
-    let mut plain = serve(&dir, &[]).await;
-    let first = lower(&mut plain, ApiType::Completions, body())
-        .await
-        .unwrap();
-    fs::remove_file(dir.0.join("render.sock")).unwrap();
-    let mut parsed = serve(&dir, &["--reasoning-parser", "qwen3"]).await;
-    let second = lower(&mut parsed, ApiType::Completions, body())
-        .await
-        .unwrap();
-    assert_ne!(first.fingerprint, second.fingerprint);
+    let plain = load(&dir, &[]);
+    let parsed = load(&dir, &["--reasoning-parser", "qwen3"]);
+    assert!(plain.fingerprint.starts_with("sglang-render-v1:"));
+    assert_ne!(plain.fingerprint, parsed.fingerprint);
 }
 
 fn free_port() -> u16 {

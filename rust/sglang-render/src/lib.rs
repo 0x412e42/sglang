@@ -2,7 +2,6 @@
 //! `sglang.render.v1.SglangRender` (`proto/sglang/render/v1/render.proto`).
 
 mod fingerprint;
-mod handle;
 pub mod model;
 pub mod service;
 mod utils;
